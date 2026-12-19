@@ -1,0 +1,299 @@
+diff --git a/runtime/d3d_raster.c b/runtime/d3d_raster.c
+index 90c508f..5c04592 100644
+--- a/runtime/d3d_raster.c
++++ b/runtime/d3d_raster.c
+@@ -133,6 +133,7 @@ static inline bool alpha_pass(int func, float a, int ref)
+ 
+ static inline float clamp255(float v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+ 
++#include "visual_span.h"
+ /* ----------------------------------------------------------- triangle */
+ enum { A_RHW, A_U, A_V, A_R, A_G, A_B, A_A, A_SR, A_SG, A_SB, A_SA, A_N };
+ 
+@@ -148,7 +149,7 @@ static inline uint32_t lerp_px(uint32_t a, uint32_t b, uint32_t w)   /* w in 0..
+  * in between; bilinear filtering in integer SWAR, falling back to the alpha-weighted float
+  * sampler only next to colour-keyed texels. */
+ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, float px, float py,
+-                      const float *fx, const float *fy, const float *fc)
++                      const float *fx, const float *fy, const float *fc, int material)
+ {
+     const int tw = st->tex_w, th = st->tex_h, wm = tw - 1, hm = th - 1;
+     (void)wm; (void)hm;
+@@ -186,7 +187,7 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+                 g = (g * f + (int32_t)fgc * (255 - f) + 127) / 255;
+                 b = (b * f + (int32_t)fb * (255 - f) + 127) / 255;
+             }
+-            row[x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
++            row[x] = (material==1?0x01000000u:0x02000000u) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+         }
+         return;
+     }
+@@ -199,6 +200,12 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+         float u1 = uw1 * w1 * su, v1 = vw1 * w1 * sv;
+         float du = (u1 - u0) / (float)n, dv = (v1 - v0) / (float)n;
+         float uu = u0, vv = v0;
++        // Sky 1, scenery 3..82, ground 83..162, paint 163..242.
++        unsigned depth=(unsigned)fminf(79.f,fmaxf(0.f,rhw*160000.f));
++        uint32_t attr=(uint32_t)(material==1?1:material+depth)<<24;
++        float slope=fmaxf(fabsf(du),fabsf(dv));
++        int detail=material==83 ? (int)(fminf(1,fmaxf(0,(rhw-0.00003f)*9800))*
++                       fminf(1,fmaxf(0,(80.f-slope)/54.f))*256) : 0;
+         for (int i = 0; i < n; i++, x++, uu += du, vv += dv, cr += dcr, cg += dcg, cb += dcb, sr += dsr, sg += dsg, sb += dsb, sa += dsa) {
+             uint32_t t;
+             if (st->linear) {
+@@ -244,7 +251,8 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+                 }
+                 t = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+             }
+-            row[x] = t & 0x00FFFFFFu;
++            if(detail) t=surface_grain(t,(int)uu,(int)vv,detail);
++            row[x] = attr | (t & 0x00FFFFFFu);
+         }
+         rhw = rhw1; uw = uw1; vw = vw1;
+         u0 = u1; v0 = v1;
+@@ -300,6 +308,21 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+                 (!st->tex || (pow2 && st->address == 1 &&
+                               (st->tex_blend == 1 || st->tex_blend == 2 || st->tex_blend == 4 || st->tex_blend == 7)));
+ 
++    int mat=3;
++    if(fast && st->dst_pitch==1920 && rally_visual){
++        if(!st->tex){
++            if(va->rhw<0.000015f || (va->color==vb->color && va->color==vc->color))
++                mat=1;
++        }else if(st->tex_w==1024 && st->tex_h==1024){mat=163;}else if(st->tex_w==256 && st->tex_h==256){
++            float normy=fy[A_RHW]*864.f;
++            float normx=fx[A_RHW]*864.f;
++            float normz=fx[A_RHW]*960.f+fy[A_RHW]*540.f+fc[A_RHW];
++            if(va->color==0xffffffffu && va->rhw==1.f/4096 && va->rhw==vb->rhw && va->rhw==vc->rhw && maxy-miny>180.f)mat=1;
++            else if( (st->tex[0]&0xffffff)==0xfcfcfc && (st->tex[255]&0xffffff)==0 &&
++                (st->tex[65280]&0xffffff)==0) mat=163;
++            else if(normy>0 && normy*normy>0.72f*(normx*normx+normz*normz)) mat=83;
++        }
++    }
+     for (int y = y0; y < y1; y++) {
+         float py = (float)y + 0.5f;
+         /* span from the edges, in pixel-centre coordinates */
+@@ -319,7 +342,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+         uint32_t *row = st->dst + (size_t)y * st->dst_pitch;
+         float px = (float)x0 + 0.5f;
+         if (fast) {
+-            span_fast(st, row, x0, x1, px, py, fx, fy, fc);
++            span_fast(st, row, x0, x1, px, py, fx, fy, fc, mat);
+             continue;
+         }
+         float a[A_N];
+@@ -375,7 +398,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+                         out.g = clamp255(s.g * blend_factor(st->src_blend, s, d, 1) + d.g * blend_factor(st->dst_blend, s, d, 1));
+                         out.b = clamp255(s.b * blend_factor(st->src_blend, s, d, 2) + d.b * blend_factor(st->dst_blend, s, d, 2));
+                     }
+-                    row[x] = ((uint32_t)(out.r + 0.5f) << 16) | ((uint32_t)(out.g + 0.5f) << 8) | (uint32_t)(out.b + 0.5f);
++                    row[x] = (st->alpha_blend ? (row[x]&0xff000000u):0x03000000u) | ((uint32_t)(out.r + 0.5f) << 16) | ((uint32_t)(out.g + 0.5f) << 8) | (uint32_t)(out.b + 0.5f);
+                 }
+             }
+             for (int k = 0; k < A_N; k++) a[k] += fx[k];
+@@ -426,6 +449,7 @@ static int SDLCALL worker(void *arg)
+ 
+ void raster_init(int threads)
+ {
++    visual_prepare();
+     if (g_pool_lock) return;
+     g_pool_lock = SDL_CreateMutex();
+     g_pool_start = SDL_CreateCondition();
+diff --git a/runtime/dx_d3d.c b/runtime/dx_d3d.c
+index 9ed9775..3abbf4d 100644
+--- a/runtime/dx_d3d.c
++++ b/runtime/dx_d3d.c
+@@ -350,6 +350,8 @@ static const uint32_t *texture_rgba(Surface *s, bool *has_alpha)
+             o[x] = px;
+         }
+     }
++    extern void rally_texture(uint32_t *,int,int);
++    rally_texture(s->tex_rgba,s->w,s->h);
+     s->tex_version = s->version;
+     s->tex_pal_version = pv;
+     return s->tex_rgba;
+@@ -457,6 +459,11 @@ static bool setup_state(Device *d, RasterState *st)
+         st->tex = texture_rgba(tex, &st->tex_has_alpha);
+         st->tex_w = tex->w;
+         st->tex_h = tex->h;
++        if(st->tex_w==256 && st->tex_h==256){
++            extern const uint32_t *rally_paint(const uint32_t*);
++            const uint32_t *paint=rally_paint(st->tex);
++            if(paint){st->tex=paint;st->tex_w=st->tex_h=1024;}
++        }
+         st->colorkey = d->rs[41] != 0 || tex->has_ck;
+     }
+     st->linear = g_cfg.smooth3d || d->rs[17] == 2 || d->rs[18] == 2;
+diff --git a/runtime/dx_ddraw.c b/runtime/dx_ddraw.c
+index 4133c20..2744a46 100644
+--- a/runtime/dx_ddraw.c
++++ b/runtime/dx_ddraw.c
+@@ -43,7 +43,9 @@ void video_init_main_thread(SDL_Window *win)
+     g_win = win;
+     g_ren = SDL_CreateRenderer(win, NULL);
+     if (!g_ren) fatal("SDL_CreateRenderer: %s", SDL_GetError());
+-    SDL_SetRenderVSync(g_ren, 1);
++    extern void irc_display(SDL_Renderer *);
++    irc_display(g_ren);
++    SDL_SetRenderVSync(g_ren, g_cfg.fps_limit==60 ? 0 : 1);
+     if (g_cfg.fps_limit < 0) {
+         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+         g_cfg.fps_limit = dm && dm->refresh_rate > 1 ? (int)(dm->refresh_rate + 0.5f) : 60;
+@@ -153,13 +155,24 @@ void video_present_if_needed(void)
+         return;
+     }
+     HDBuf *hd = p->hd;
++    if (!hd && p->w==640 && p->h==360 && p->chain_len>1) {
++        SDL_UnlockMutex(g_video_lock);
++        SDL_SetRenderDrawColor(g_ren,0,0,0,255);
++        SDL_RenderClear(g_ren);
++        SDL_RenderPresent(g_ren);
++        return;
++    }
+     int w = hd ? p->w * hd->scale : p->w, h = hd ? p->h * hd->scale : p->h;
+-    if (w != g_tex_w || h != g_tex_h || !g_tex) {
++    int tw = w;
++    extern int ally_menu_enabled;
++    if(!hd && ally_menu_enabled && w==800 && h==600)tw=1067;
++    if (tw != g_tex_w || h != g_tex_h || !g_tex) {
+         if (g_tex) SDL_DestroyTexture(g_tex);
+-        g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
++        g_tex = SDL_CreateTexture(g_ren, hd ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, tw, h);
++        if(hd) SDL_SetTextureBlendMode(g_tex,SDL_BLENDMODE_NONE);
+         /* pixel-art scaling keeps 2D crisp at non-integer factors; linear when asked for */
+         SDL_SetTextureScaleMode(g_tex, g_cfg.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_PIXELART);
+-        g_tex_w = w;
++        g_tex_w = tw;
+         g_tex_h = h;
+         free(g_conv);
+         g_conv = malloc((size_t)w * h * 4);
+@@ -168,6 +181,23 @@ void video_present_if_needed(void)
+     uint32_t *dst = g_conv;
+     if (hd) {
+         memcpy(dst, hd->px, (size_t)w * h * 4);
++        // The RGB565 minimap is a solid panel. Restore pixels coincidentally
++        // equal to a downsampled road pixel before the colour pass.
++        if(w==1920 && h==1080 && hd->scale==3 && p->w==640 &&
++           (dst[676*w+1522]&0xffffff)==0x080808 && (dst[1051*w+1711]&0xffffff)==0x080808 &&
++           (dst[694*w+1870]&0xffffff)==0x080808 && !SDL_getenv("IRC_CLASSIC_LOOK")){
++            for(int j=225;j<352;j++){
++                const uint16_t *mapline=(const uint16_t*)(src+(size_t)p->pitch*j);
++                for(int i=497;i<624;i++){
++                    uint32_t val=mapline[i], r=val>>11,g=(val>>5)&63,b=val&31;
++                    uint32_t rgb=((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2);
++                    for(int k=0;k<3;k++){
++                        uint32_t *q=dst+(j*3+k)*w+i*3;
++                        q[0]=q[1]=q[2]=rgb;
++                    }
++                }
++            }
++        }
+     } else if (p->bpp == 8) {
+         uint32_t lut[256];
+         Palette *pal = p->pal;
+@@ -190,11 +220,27 @@ void video_present_if_needed(void)
+         for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * w, src + (size_t)y * p->pitch, (size_t)w * 4);
+     }
+     SDL_UnlockMutex(g_video_lock);
+-    SDL_UpdateTexture(g_tex, NULL, g_conv, w * 4);
++    extern void ally_rumble(int);
++    ally_rumble(hd!=NULL);
++    const uint32_t *source=g_conv;
++    if(tw!=w){
++        extern int ally_compose_menu(const uint32_t *,int,int,const uint32_t **);
++        int actual=ally_compose_menu(g_conv,w,h,&source);
++        if(actual!=tw) {
++            SDL_SetRenderDrawColor(g_ren,0,0,0,255);
++            SDL_RenderClear(g_ren);
++            SDL_RenderPresent(g_ren);
++            return;
++        }
++    }
++    SDL_UpdateTexture(g_tex, NULL, source, tw * 4);
+     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
+     SDL_RenderClear(g_ren);
+-    SDL_FRect dr = present_rect(w, h, ow, oh);
++    SDL_FRect dr = tw!=w ? present_rect(16,9,ow,oh) : present_rect(w, h, ow, oh);
++    extern void ally_finish(SDL_Renderer*,SDL_Texture*,int,int,const uint32_t*);
+     SDL_RenderTexture(g_ren, g_tex, NULL, &dr);
++    if(hd && w==1920 && h==1080 && ow==w && oh==h)
++        ally_finish(g_ren,g_tex,w,h,g_conv);
+     if (g_cfg.shot_dir[0]) {
+         /* debug: one screenshot per second of what is really on screen (bars included) */
+         static uint64_t last;
+@@ -211,7 +257,40 @@ void video_present_if_needed(void)
+             }
+         }
+     }
+-    SDL_RenderPresent(g_ren);
++    bool shown = SDL_RenderPresent(g_ren);
++    // Sample only the scenery. The vehicle, clocks and speedometer are excluded.
++    // This counter never contributes pixels to another frame.
++    static uint32_t prior[1440];
++    static unsigned moving, changed;
++    if(hd && shown && w==1920 && h==1080){
++        unsigned i=0,n=0;
++        for(int y=320;y<800;y+=16)for(int x=64;x<664;x+=25){
++            uint32_t l=g_conv[y*w+x],r=g_conv[y*w+(w-1-x)];
++            n+=prior[i]!=l;prior[i++]=l;
++            n+=prior[i]!=r;prior[i++]=r;
++        }
++        if(!resized && rd32(0x4e3ce4+0x2e4)>500000 && !rd32(0x502dfc)
++           && !rd32(0x4eb898) && !rd32(0x4eb880)){
++            moving++;changed+=(n>5);
++        }
++    }
++    static Uint64 epoch,prev;
++    static unsigned frames,slow;
++    static double worst;
++    Uint64 now=SDL_GetTicksNS();
++    if(!hd || !shown || resized || !epoch){epoch=(hd && shown)?now:0;frames=slow=moving=changed=0;worst=0;}
++    else {
++        frames++;
++        double dt=(double)(now-prev)/1e6;
++        if(dt>25.0)slow++;
++        if(dt>worst)worst=dt;
++        if(now-epoch>=4990000000ULL){
++            rlog("racing: %dx%d raster -> %dx%d output, %.2f fps (%u frames, %u over 25ms, max %.2fms)",w,h,ow,oh,frames*1e9/(now-epoch),frames,slow,worst);
++            if(moving) rlog("road changes: %u/%u moving frames",changed,moving);
++            epoch=now;frames=slow=moving=changed=0;worst=0;
++        }
++    }
++    prev=now;
+ }
+ 
+ /* -------------------------------------------------------------- helpers */
+diff --git a/runtime/w32_kernel32.c b/runtime/w32_kernel32.c
+index 20f51bf..5d0aaac 100644
+--- a/runtime/w32_kernel32.c
++++ b/runtime/w32_kernel32.c
+@@ -142,7 +142,7 @@ static void k32_CreateFileA(CPU *c)
+     }
+     FILE *f = mode ? fopen(host, mode) : NULL;
+     if (!f && mode && wr && exists) f = fopen(host, "rb");   /* read-only media fallback */
+-    if (g_cfg.trace) rlog("CreateFileA(%s, %08x, %u) -> %s", name, access, disp, f ? "ok" : "FAIL");
++    if (g_cfg.trace || strstr(name, "courses") || strstr(name, "savedata") || strstr(name,"irc.cfg")) rlog("CreateFileA(%s, %08x, %u) -> %s", name, access, disp, f ? "ok" : "FAIL");
+     if (!f) {
+         if (!t_last_error) SET_ERR(2);
+         hle_return(c, 0xFFFFFFFF, 7);
+diff --git a/runtime/w32_user32.c b/runtime/w32_user32.c
+index d418c30..de0fdbc 100644
+--- a/runtime/w32_user32.c
++++ b/runtime/w32_user32.c
+@@ -342,6 +342,7 @@ void platform_create_window(uint32_t wndproc, const char *title)
+         ww = wh * 4 / 3;
+         if (ww > usable.w * 85 / 100) { ww = usable.w * 85 / 100; wh = ww * 3 / 4; }
+     }
++    if(g_cfg.fullscreen && SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &usable)){ww=usable.w;wh=usable.h;}
+     g_window = SDL_CreateWindow(title, ww, wh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+     if (!g_window) fatal("SDL_CreateWindow: %s", SDL_GetError());
+     SDL_SetWindowMinimumSize(g_window, 320, 240);
+@@ -370,7 +371,7 @@ bool platform_get_message(CPU *c, uint32_t msgp, bool wait)
+             return m.msg != WM_QUIT;
+         }
+         if (!wait) return false;
+-        SDL_WaitEventTimeout(NULL, 4);
++        SDL_WaitEventTimeout(NULL, 1);
+     }
+ }
+ 

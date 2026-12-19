@@ -1,0 +1,24 @@
+# Private builds, personal configuration, caches and captures
+*
+!/.gitignore
+!/.gitattributes
+!/.recomp.json
+!/README.md
+!/CHANGELOG.md
+!/LICENSE
+!/Makefile
+!/prepare.py
+!/play.sh
+!/requirements.txt
+!/host.patch
+!/irc_native.ini
+!/controller_irc_keyboard.vdf
+!/runtime/
+!/runtime/ally.c
+!/runtime/ally_*.c
+!/runtime/finish.frag
+!/runtime/visual_span.h
+!/tools/
+!/tools/apply_motion.py
+!/tools/apply_save_hooks.py
+!/tools/check_source.py

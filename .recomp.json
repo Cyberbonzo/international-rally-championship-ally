@@ -1,0 +1,30 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "International Rally Championship",
+  "system": "Windows",
+  "type": "recomp",
+  "project": "international-rally-championship-ally",
+  "status": "playable",
+  "targets": [
+    "Linux"
+  ],
+  "original": {
+    "revision": "English 4.81 (1998-12-09)",
+    "sha1": "b8709642c750712278f9d5f32fce404f5f0c2ef3"
+  },
+  "toolchain": "ircrecomp 8bbfd62, GCC, SDL3, OpenGL",
+  "approach": "Static x86 to C recompilation with a Linux x86-64 runtime adapted for the ROG Ally. An extended projection and camera sampling target 1080p at 60 FPS.",
+  "maintainers": [
+    {
+      "name": "Cyberbonzo",
+      "link": "https://github.com/Cyberbonzo"
+    }
+  ],
+  "links": [
+    {
+      "label": "Upstream ircrecomp by Érico",
+      "url": "https://github.com/ericodeoliveira/international-rally-championship-recomp"
+    }
+  ],
+  "notes": "The SHA-1 identifies RAL.EXE. Supply your own English 4.81 disc or prepared data directory. Build locally. Includes championship checkpoints and optional haptics."
+}
