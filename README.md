@@ -51,6 +51,7 @@ The display selector remembers your choice in `display.mode`. Use Up/Down then E
 ## How the changes work
 
 - **Projection.** A 640 × 360 logical scene with a 480 × 360 focal reference expands horizontal coverage. Triangles rasterize directly at 1920 × 1080. The 2D source art retains its original resolution.
+- **3D on the graphics card.** On NVIDIA cards `runtime/ally_gpu.c` draws the queued triangles in a private OpenGL 3.3 context and copies the picture back, so the HUD merge and the lighting pass are unchanged. The shader follows the arithmetic of the CPU raster. Other makers need `IRC_GPU=1` until they have been tested. The CPU raster remains the fallback. The runtime log names the card in the `GPU rasterizer` line.
 - **Light and surfaces.** At matching 1080p input and output the OpenGL pass uses depth and material information for clouds, road detail and contact shading. Compatible liveries are enlarged in memory. The runtime log reports `Rally light: GL active` when the pass starts.
 - **Motion.** The 60 FPS target uses interpolated camera and vehicle poses before each 3D render. Physics, steering, collision and race timing keep their original 50 Hz tick. This can add up to one 20 ms tick of visual latency. Each image is rendered from geometry without frame generation.
 - **Haptics.** Surface, sliding, impacts and landings drive short motor pulses. On Bazzite the runtime can identify the HHD virtual Xbox Elite 2 force-feedback endpoint through Linux input device metadata. It never grabs the controller or reads button events from that endpoint. Device support and permissions vary. Run as a normal user.
@@ -62,6 +63,8 @@ Prefix `bash build/play.sh` with a setting for one session.
 
 | Variable | Effect |
 | --- | --- |
+| `IRC_GPU=0` | Draw the 3D on the CPU, as before |
+| `IRC_GPU=1` | Also accept cards other than NVIDIA for the 3D |
 | `IRC_CLASSIC_LOOK=1` | Disable the enhanced visual treatment |
 | `IRC_FIXED50=1` | Use the original pose cadence while keeping the presentation limit |
 | `IRC_RUMBLE=0` | Disable added vibration |

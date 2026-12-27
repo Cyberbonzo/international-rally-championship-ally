@@ -16,6 +16,7 @@
 !/runtime/
 !/runtime/ally.c
 !/runtime/ally_*.c
+!/runtime/ally_gpu.h
 !/runtime/finish.frag
 !/runtime/visual_span.h
 !/tools/

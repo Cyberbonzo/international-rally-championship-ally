@@ -1,5 +1,9 @@
 # Release history
 
+## Unreleased
+
+- Optional 3D raster on the graphics card, on by default for NVIDIA. The CPU raster remains as the fallback.
+
 ## v0.1.0 — First public Linux kit
 
 - Wider 16:9 racing view and proportional menus with four display options.

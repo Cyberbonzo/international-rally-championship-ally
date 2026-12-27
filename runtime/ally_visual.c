@@ -2,6 +2,7 @@
  * The extra byte is local to the HD surface, never written to the game's
  * RGB565 buffer. 0 is reserved for text, instruments, menus and other blits.
  * The last pass only uses the current frame. */
+#include "ally_gpu.h"
 #include "runtime.h"
 #include <math.h>
 #include <stdlib.h>
@@ -130,6 +131,7 @@ static void cache_paint(const uint32_t *p){
     if(!garage[slot].image)garage[slot].image=malloc(EDGE*EDGE*4);
     if(!garage[slot].image)return;
     paint_atlas(p,garage[slot].image);
+    gpu_texture_changed(garage[slot].image);
     garage[slot].key=p;
 }
 const uint32_t *rally_paint(const uint32_t *p){
