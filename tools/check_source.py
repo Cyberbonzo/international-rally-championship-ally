@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = set("""
 .gitattributes .gitignore .recomp.json CHANGELOG.md LICENSE Makefile README.md
 controller_irc_keyboard.vdf host.patch irc_native.ini play.sh prepare.py requirements.txt
-runtime/ally.c runtime/ally_menu.c runtime/ally_motion.c runtime/ally_rumble.c
+runtime/ally.c runtime/ally_gpu.c runtime/ally_gpu.h runtime/ally_menu.c runtime/ally_motion.c runtime/ally_rumble.c
 runtime/ally_save.c runtime/ally_visual.c runtime/finish.frag runtime/visual_span.h
 tools/apply_motion.py tools/apply_save_hooks.py tools/check_source.py
 """.split())

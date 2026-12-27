@@ -1,8 +1,16 @@
 diff --git a/runtime/d3d_raster.c b/runtime/d3d_raster.c
-index 90c508f..5c04592 100644
+index 90c508f..756a9cb 100644
 --- a/runtime/d3d_raster.c
 +++ b/runtime/d3d_raster.c
-@@ -133,6 +133,7 @@ static inline bool alpha_pass(int func, float a, int ref)
+@@ -12,6 +12,7 @@
+ #include <string.h>
+ #include <SDL3/SDL.h>
+ #include "d3d_raster.h"
++#include "ally_gpu.h"
+ 
+ /* ------------------------------------------------------------------ batch */
+ typedef struct { int state; TLVertex v[3]; } Tri;
+@@ -133,6 +134,7 @@ static inline bool alpha_pass(int func, float a, int ref)
  
  static inline float clamp255(float v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
  
@@ -10,7 +18,7 @@ index 90c508f..5c04592 100644
  /* ----------------------------------------------------------- triangle */
  enum { A_RHW, A_U, A_V, A_R, A_G, A_B, A_A, A_SR, A_SG, A_SB, A_SA, A_N };
  
-@@ -148,7 +149,7 @@ static inline uint32_t lerp_px(uint32_t a, uint32_t b, uint32_t w)   /* w in 0..
+@@ -148,7 +150,7 @@ static inline uint32_t lerp_px(uint32_t a, uint32_t b, uint32_t w)   /* w in 0..
   * in between; bilinear filtering in integer SWAR, falling back to the alpha-weighted float
   * sampler only next to colour-keyed texels. */
  static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, float px, float py,
@@ -19,7 +27,7 @@ index 90c508f..5c04592 100644
  {
      const int tw = st->tex_w, th = st->tex_h, wm = tw - 1, hm = th - 1;
      (void)wm; (void)hm;
-@@ -186,7 +187,7 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+@@ -186,7 +188,7 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
                  g = (g * f + (int32_t)fgc * (255 - f) + 127) / 255;
                  b = (b * f + (int32_t)fb * (255 - f) + 127) / 255;
              }
@@ -28,7 +36,7 @@ index 90c508f..5c04592 100644
          }
          return;
      }
-@@ -199,6 +200,12 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+@@ -199,6 +201,12 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
          float u1 = uw1 * w1 * su, v1 = vw1 * w1 * sv;
          float du = (u1 - u0) / (float)n, dv = (v1 - v0) / (float)n;
          float uu = u0, vv = v0;
@@ -41,7 +49,7 @@ index 90c508f..5c04592 100644
          for (int i = 0; i < n; i++, x++, uu += du, vv += dv, cr += dcr, cg += dcg, cb += dcb, sr += dsr, sg += dsg, sb += dsb, sa += dsa) {
              uint32_t t;
              if (st->linear) {
-@@ -244,7 +251,8 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
+@@ -244,13 +252,44 @@ static void span_fast(const RasterState *st, uint32_t *row, int x0, int x1, floa
                  }
                  t = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
              }
@@ -51,10 +59,21 @@ index 90c508f..5c04592 100644
          }
          rhw = rhw1; uw = uw1; vw = vw1;
          u0 = u1; v0 = v1;
-@@ -300,6 +308,21 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
-                 (!st->tex || (pow2 && st->address == 1 &&
-                               (st->tex_blend == 1 || st->tex_blend == 2 || st->tex_blend == 4 || st->tex_blend == 7)));
+     }
+ }
  
++bool raster_is_fast(const RasterState *st)
++{
++    bool pow2 = st->tex && (st->tex_w & (st->tex_w - 1)) == 0 && (st->tex_h & (st->tex_h - 1)) == 0;
++    return !st->alpha_blend && !st->alpha_test &&
++           (!st->tex || (pow2 && st->address == 1 &&
++                         (st->tex_blend == 1 || st->tex_blend == 2 || st->tex_blend == 4 || st->tex_blend == 7)));
++}
++
++/* lighting tag of a triangle; of the attribute planes only 1/w is read */
++static int material_of(const RasterState *st, const TLVertex *va, const TLVertex *vb, const TLVertex *vc,
++                       const float *fx, const float *fy, const float *fc, bool fast)
++{
 +    int mat=3;
 +    if(fast && st->dst_pitch==1920 && rally_visual){
 +        if(!st->tex){
@@ -64,16 +83,33 @@ index 90c508f..5c04592 100644
 +            float normy=fy[A_RHW]*864.f;
 +            float normx=fx[A_RHW]*864.f;
 +            float normz=fx[A_RHW]*960.f+fy[A_RHW]*540.f+fc[A_RHW];
-+            if(va->color==0xffffffffu && va->rhw==1.f/4096 && va->rhw==vb->rhw && va->rhw==vc->rhw && maxy-miny>180.f)mat=1;
++            if(va->color==0xffffffffu && va->rhw==1.f/4096 && va->rhw==vb->rhw && va->rhw==vc->rhw && fmaxf(va->y,fmaxf(vb->y,vc->y))-fminf(va->y,fminf(vb->y,vc->y))>180.f)mat=1;
 +            else if( (st->tex[0]&0xffffff)==0xfcfcfc && (st->tex[255]&0xffffff)==0 &&
 +                (st->tex[65280]&0xffffff)==0) mat=163;
 +            else if(normy>0 && normy*normy>0.72f*(normx*normx+normz*normz)) mat=83;
 +        }
 +    }
++    return mat;
++}
++
+ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *vb, const TLVertex *vc, int band_y0, int band_y1)
+ {
+     const TLVertex *v[3] = {va, vb, vc};
+@@ -295,11 +334,8 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+     }
+     bool need_spec = st->specular || st->fog;
+     Col fogc = unpack(st->fog_color);
+-    bool pow2 = st->tex && (st->tex_w & (st->tex_w - 1)) == 0 && (st->tex_h & (st->tex_h - 1)) == 0;
+-    bool fast = !st->alpha_blend && !st->alpha_test &&
+-                (!st->tex || (pow2 && st->address == 1 &&
+-                              (st->tex_blend == 1 || st->tex_blend == 2 || st->tex_blend == 4 || st->tex_blend == 7)));
+-
++    bool fast = raster_is_fast(st);
++    int mat = material_of(st, va, vb, vc, fx, fy, fc, fast);
      for (int y = y0; y < y1; y++) {
          float py = (float)y + 0.5f;
          /* span from the edges, in pixel-centre coordinates */
-@@ -319,7 +342,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+@@ -319,7 +355,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
          uint32_t *row = st->dst + (size_t)y * st->dst_pitch;
          float px = (float)x0 + 0.5f;
          if (fast) {
@@ -82,7 +118,7 @@ index 90c508f..5c04592 100644
              continue;
          }
          float a[A_N];
-@@ -375,7 +398,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
+@@ -375,7 +411,7 @@ static void draw_tri(const RasterState *st, const TLVertex *va, const TLVertex *
                          out.g = clamp255(s.g * blend_factor(st->src_blend, s, d, 1) + d.g * blend_factor(st->dst_blend, s, d, 1));
                          out.b = clamp255(s.b * blend_factor(st->src_blend, s, d, 2) + d.b * blend_factor(st->dst_blend, s, d, 2));
                      }
@@ -91,28 +127,108 @@ index 90c508f..5c04592 100644
                  }
              }
              for (int k = 0; k < A_N; k++) a[k] += fx[k];
-@@ -426,6 +449,7 @@ static int SDLCALL worker(void *arg)
+@@ -424,8 +460,43 @@ static int SDLCALL worker(void *arg)
+     return 0;
+ }
  
++int raster_grain(int x, int y) { return sand[y][x]; }
++
++/* the batch on the graphics card; false = draw it here */
++static bool flush_gpu(void)
++{
++    for (int i = 1; i < g_nstates; i++)
++        if (g_states[i].dst != g_states[0].dst) return false;
++    static TLVertex *v;
++    static int *state, cap;
++    static uint8_t *mat;
++    if (g_ntris > cap) {
++        cap = g_ntris * 2;
++        v = realloc(v, sizeof *v * 3 * (size_t)cap);
++        state = realloc(state, sizeof *state * (size_t)cap);
++        mat = realloc(mat, (size_t)cap);
++    }
++    for (int i = 0; i < g_ntris; i++) {
++        const Tri *t = &g_tris[i];
++        const RasterState *st = &g_states[t->state];
++        const TLVertex *a = &t->v[0], *b = &t->v[1], *c = &t->v[2];
++        memcpy(&v[3 * i], t->v, sizeof t->v);
++        state[i] = t->state;
++        float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
++        mat[i] = 0;
++        if (area == 0.f || !isfinite(area) || (st->cull == 2 && area > 0) || (st->cull == 3 && area < 0)) continue;
++        float ra = a->rhw > 0 ? a->rhw : 1e-6f, rb = b->rhw > 0 ? b->rhw : 1e-6f, rc = c->rhw > 0 ? c->rhw : 1e-6f;
++        float fx = (ra * (b->y - c->y) + rb * (c->y - a->y) + rc * (a->y - b->y)) / area;
++        float fy = (ra * (c->x - b->x) + rb * (a->x - c->x) + rc * (b->x - a->x)) / area;
++        float fc = ra - fx * a->x - fy * a->y;
++        mat[i] = (uint8_t)material_of(st, a, b, c, &fx, &fy, &fc, raster_is_fast(st));
++    }
++    return gpu_draw(g_states, g_nstates, v, state, mat, g_ntris);
++}
++
  void raster_init(int threads)
  {
 +    visual_prepare();
      if (g_pool_lock) return;
      g_pool_lock = SDL_CreateMutex();
      g_pool_start = SDL_CreateCondition();
+@@ -447,6 +518,12 @@ void raster_flush(void)
+         g_nstates = 0;
+         return;
+     }
++    if (flush_gpu()) {
++        g_ntris = 0;
++        g_nstates = 0;
++        g_prof_ns[0] += SDL_GetTicksNS() - t0;
++        return;
++    }
+     int h = 0;
+     for (int i = 0; i < g_nstates; i++)
+         if (g_states[i].clip_y1 > h) h = g_states[i].clip_y1;
+diff --git a/runtime/d3d_raster.h b/runtime/d3d_raster.h
+index 2c45d70..bff7047 100644
+--- a/runtime/d3d_raster.h
++++ b/runtime/d3d_raster.h
+@@ -38,6 +38,9 @@ typedef struct {
+ } RasterState;
+ 
+ void raster_init(int threads);
++/* true = drawn by the integer path (opaque, wrapped power-of-two texture) */
++bool raster_is_fast(const RasterState *st);
++int raster_grain(int x, int y);
+ /* queue a triangle; the state is copied once per call to raster_set_state */
+ void raster_set_state(const RasterState *st);
+ void raster_add(const TLVertex *a, const TLVertex *b, const TLVertex *c);
 diff --git a/runtime/dx_d3d.c b/runtime/dx_d3d.c
-index 9ed9775..3abbf4d 100644
+index 9ed9775..4a84048 100644
 --- a/runtime/dx_d3d.c
 +++ b/runtime/dx_d3d.c
-@@ -350,6 +350,8 @@ static const uint32_t *texture_rgba(Surface *s, bool *has_alpha)
+@@ -6,6 +6,7 @@
+ #include <stdlib.h>
+ #include "ddraw_int.h"
+ #include "d3d_raster.h"
++#include "ally_gpu.h"
+ 
+ #define D3D_OK 0
+ #define DDERR_INVALIDOBJECT 0x88760082u
+@@ -144,6 +145,7 @@ void d3d_after_cpu_write(Surface *s)
+                 hd_put_block(s, x, y, xrgb_of_565(row[x]));
+                 snap[x] = row[x];
+             }
++        gpu_target_dirty(hd->px, y * hd->scale, (y + 1) * hd->scale);
+     }
+     g_prof_ns[2] += SDL_GetTicksNS() - t0;
+     prof_report();
+@@ -350,6 +352,9 @@ static const uint32_t *texture_rgba(Surface *s, bool *has_alpha)
              o[x] = px;
          }
      }
 +    extern void rally_texture(uint32_t *,int,int);
 +    rally_texture(s->tex_rgba,s->w,s->h);
++    gpu_texture_changed(s->tex_rgba);
      s->tex_version = s->version;
      s->tex_pal_version = pv;
      return s->tex_rgba;
-@@ -457,6 +459,11 @@ static bool setup_state(Device *d, RasterState *st)
+@@ -457,6 +462,11 @@ static bool setup_state(Device *d, RasterState *st)
          st->tex = texture_rgba(tex, &st->tex_has_alpha);
          st->tex_w = tex->w;
          st->tex_h = tex->h;
@@ -124,6 +240,21 @@ index 9ed9775..3abbf4d 100644
          st->colorkey = d->rs[41] != 0 || tex->has_ck;
      }
      st->linear = g_cfg.smooth3d || d->rs[17] == 2 || d->rs[18] == 2;
+@@ -632,6 +642,7 @@ static void vp_Clear(CPU *c)
+         if (y1 > t->h) y1 = t->h;
+         for (int y = y0 * S; y < y1 * S; y++)
+             for (int x = x0 * S; x < x1 * S; x++) hd->px[(size_t)y * W + x] = color;
++        if (y0 < y1) gpu_target_dirty(hd->px, y0 * S, y1 * S);
+     }
+     hd->ahead = true;
+ }
+@@ -730,5 +741,6 @@ static void d3d_init(void)
+     int cpus = SDL_GetNumLogicalCPUCores();
+     if (SDL_getenv("IRC_RASTER_THREADS")) cpus = SDL_atoi(SDL_getenv("IRC_RASTER_THREADS")) + 1;
+     raster_init(cpus > 1 ? cpus - 1 : 0);
++    gpu_init();
+     rlog("Direct3D available (%d rasterizer threads)", cpus > 1 ? cpus - 1 : 0);
+ }
 diff --git a/runtime/dx_ddraw.c b/runtime/dx_ddraw.c
 index 4133c20..2744a46 100644
 --- a/runtime/dx_ddraw.c
